@@ -124,10 +124,15 @@ are not cues: they stay where they were and go on from there.
 
 A host can be stopped and still have someone in front of it: a pause menu has buttons, and buttons
 click. `suspend({ keepCues: true })` is for that. A cue wakes the hardware, sounds, and the hardware
-goes off again a quarter of a second after the last one has ended; the music and the held voices are
-closed off in between, so nothing else is heard. A cue the platform does not let sound within a
-second is given up. Mute and silence still win: neither wakes for a cue. Calling
-`suspend()` again passes from one kind to the other.
+goes off again after the last one; the music and the held voices are closed off in between, so nothing
+else is heard. A cue the platform does not let sound within a second is given up. Mute and silence
+still win: neither wakes for a cue. Calling `suspend()` again passes from one kind to the other.
+
+"After the last one" is not when its source ends. That is when the graph has rendered it, and the
+speaker is behind by `baseLatency` plus `outputLatency`: 15 ms on one iPhone, 293 ms on one Android
+phone, as they declared them on 2026-12-30. So the hardware stays on for that long, and a quarter of a
+second more. The latency is read again when the time is up, because it may not be known right after a
+start, and it is not believed past a second.
 
 `dispose()` releases every decoded buffer, stops pending ramps, and closes the context. Ramps in
 flight are invalidated by generation rather than cancelled individually, so a fade whose track was

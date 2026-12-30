@@ -112,6 +112,9 @@ class FakeContext {
      *  leaves its promise unanswered until the next start. Chrome does. */
     static strands = false;
     static startMs = SWITCH_MS;
+    /** From the graph to the ear, in seconds. A browser may not say. */
+    baseLatency: number | undefined;
+    outputLatency: number | undefined;
     /** How many times it was asked to start. */
     asks = 0;
     /** And to stop. */
@@ -616,6 +619,47 @@ describe('a suspension that keeps the cues', () => {
         expect(FakeContext.last.state).toBe('running');
         await pass();
         expect(FakeContext.last.state).toBe('suspended');
+    });
+
+    // A source ends when the graph has rendered it. On an Android phone the last
+    // of it reaches the ear 0.3 s later, and what is still on its way when the
+    // hardware goes off is never heard.
+    describe('waits for the end of a cue to come out of the speaker', () => {
+        const endOf = async (engine: AudioEngine) => {
+            click(engine);
+            await pass(SWITCH_MS + 200);
+        };
+
+        it('for as long as the platform says it takes', async () => {
+            const engine = await paused();
+            FakeContext.last.baseLatency = 0.021;
+            FakeContext.last.outputLatency = 0.272;
+            await endOf(engine);
+            await pass(293 + 250 + SWITCH_MS - 10);
+            expect(FakeContext.last.state).toBe('running');
+            await pass();
+            expect(FakeContext.last.state).toBe('suspended');
+        });
+
+        it('even when the platform only learns it while the cue is coming out', async () => {
+            const engine = await paused();
+            FakeContext.last.outputLatency = 0;
+            await endOf(engine);
+            await pass(100);
+            FakeContext.last.outputLatency = 0.4;
+            await pass(300 + SWITCH_MS);
+            expect(FakeContext.last.state).toBe('running');
+            await pass();
+            expect(FakeContext.last.state).toBe('suspended');
+        });
+
+        it.each([undefined, Number.NaN, 60])('but not for ever, if it says %s', async (said) => {
+            const engine = await paused();
+            FakeContext.last.outputLatency = said;
+            await endOf(engine);
+            await pass(1500);
+            expect(FakeContext.last.state).toBe('suspended');
+        });
     });
 
     it('stays on when the host resumes while the cue is sounding', async () => {

@@ -14,9 +14,14 @@
 export type HostHold = 'none' | 'cues' | 'all';
 
 /** How long the hardware stays on after the last cue of a suspension that keeps
- *  them. A source ends on the audio clock, ahead of the speaker by the output
- *  latency: switching off at that instant would cut the end of the cue. */
+ *  them, on top of the output latency. A source ends when the graph has rendered
+ *  it, ahead of the speaker by that much: switching off at that instant would cut
+ *  the end of the cue, or on a slow output all of it. */
 const CUE_TAIL_MS = 250;
+
+/** The latency is an estimate of the platform: past this it is not believed, or
+ *  a wrong one would keep the hardware on. A Bluetooth speaker stays below. */
+const MAX_OUTPUT_LATENCY_MS = 1000;
 
 /** How long the platform has to start before it counts as refusing, answer or
  *  no answer: a browser leaves the call pending until a gesture, and says
@@ -151,10 +156,25 @@ export class HardwarePower {
         this.cuesSounding -= 1;
         if (this.cuesSounding > 0 || this.reasons.hold !== 'cues') return;
         this.clearTail();
-        this.tail = setTimeout(() => {
+        this.waitTail(0);
+    }
+
+    /** The latency is read again when the time is up: just after a start the
+     *  platform may not know it yet. */
+    private waitTail(waited: number): void {
+        const whole = CUE_TAIL_MS + this.outputLatencyMs;
+        if (waited >= whole) {
             this.tail = null;
             void this.apply();
-        }, CUE_TAIL_MS);
+            return;
+        }
+        this.tail = setTimeout(() => this.waitTail(whole), whole - waited);
+    }
+
+    /** From the graph to the ear. A browser may not say, whatever its type does. */
+    private get outputLatencyMs(): number {
+        const said = ((this.ctx?.baseLatency || 0) + (this.ctx?.outputLatency || 0)) * 1000;
+        return Math.min(said, MAX_OUTPUT_LATENCY_MS);
     }
 
     private get wanted(): boolean {

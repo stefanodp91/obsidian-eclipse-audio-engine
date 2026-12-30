@@ -11,7 +11,9 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `suspend({ keepCues: true })`, for a host that is stopped but still in front of someone, such as a
   pause menu. A cue wakes the hardware, sounds alone, and the hardware goes off again after it; the
-  music and the held voices stay silent. `suspend()` without the option is a full suspension.
+  music and the held voices stay silent. `suspend()` without the option is a full suspension. The
+  hardware waits for the output latency the platform declares before it goes off, or a phone with a
+  slow output would cut the end of the cue.
 
 ### Changed
 
