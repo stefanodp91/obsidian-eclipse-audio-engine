@@ -72,7 +72,8 @@ packages/core/src/api/           the factory, the default asset fetch, host-faci
 packages/core/src/application/   behavior that must be identical on every transport
 packages/core/src/ports/driving/ the surface a host talks to
 packages/core/src/ports/driven/  what the engine asks of the outside world
-packages/core/src/adapters/      Web Audio graph, music and cue transports, mute preference
+packages/core/src/adapters/      Web Audio graph, the rule that switches the hardware on and off,
+                                 music and cue transports, mute preference
 ```
 
 ## Deliberate absences

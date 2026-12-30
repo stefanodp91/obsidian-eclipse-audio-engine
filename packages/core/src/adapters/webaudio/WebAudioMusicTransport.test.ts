@@ -337,3 +337,26 @@ describe('a play made the ordinary way', () => {
         expect(a.handover?.events).toEqual([]);
     });
 });
+
+describe('a track released while it is still decoding', () => {
+    it('is not kept when the decode ends', async () => {
+        const { ctx, music, load } = setup();
+        const decoding = load('a', 45);
+        await music.release('a');
+        await decoding;
+
+        await music.play('a', { loop: true, volume: 1 });
+        expect(ctx.sources).toHaveLength(0); // nothing left to play: it was released
+    });
+
+    it('is kept when it was asked for again before the first decode ended', async () => {
+        const { ctx, music, load } = setup();
+        const first = load('a', 45);
+        await music.release('a');
+        const second = load('a', 45);
+        await Promise.all([first, second]);
+
+        await music.play('a', { loop: true, volume: 1 });
+        expect(ctx.sources).toHaveLength(1);
+    });
+});

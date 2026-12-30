@@ -72,6 +72,7 @@ const fakeGraph = (ctx: FakeContext): WebAudioGraph =>
         ctx,
         musicBus: new FakeNode([], 'musicBus'),
         cueBus: new FakeNode([], 'cueBus'),
+        heldBus: new FakeNode([], 'heldBus'),
         ensure: () => ctx,
     }) as unknown as WebAudioGraph;
 

@@ -7,6 +7,40 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `suspend({ keepCues: true })`, for a host that is stopped but still in front of someone, such as a
+  pause menu. A cue wakes the hardware, sounds alone, and the hardware goes off again after it; the
+  music and the held voices stay silent. `suspend()` without the option is a full suspension.
+
+### Changed
+
+- A suspension lasts until `resume()`. `unlock()`, `setMuted(false)` and a level coming back up no
+  longer switch on a hardware the host has suspended. A host that suspended and relied on a gesture
+  to come back has to call `resume()`.
+- A cue asked for while the hardware is off is skipped instead of being kept for the resume, and one
+  that was sounding when it went off is dropped. A cue asked for while the hardware is starting is
+  still heard.
+
+### Fixed
+
+- The hardware could stay on with nobody asking for it: after a `suspend()` made while a `resume()`
+  was in flight, and after a gesture, an unmute or a return from silence during a suspension. One rule
+  now decides, and it is checked again when the platform changes state by itself. See
+  `packages/core/wiki/engine-lifecycle.md`.
+- A track overtaken by a newer request stayed decoded for good, 18-35 MB at a time: while it was still
+  decoding, or while it was fading, or when a stop cut into the crossfade. It is now freed by the last
+  change that needed it. See `packages/core/wiki/music-playback.md`.
+- Asking for the playing track again while another was still decoding left the other one to take over.
+  The last request now wins.
+- A music track released while it was decoding was kept in memory when the decode ended.
+
+### Verified
+
+- In desktop Chrome on 2026-12-30, in a host application, and by unit tests on a fake platform whose
+  state changes land late. Not yet on a phone: the return from a call on iOS in particular is
+  reasoned and tested, not measured.
+
 ## [0.2.0] - 2026-11-09
 
 ### Added

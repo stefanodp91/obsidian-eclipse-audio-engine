@@ -117,8 +117,17 @@ export interface AudioEngine {
     setMuted(muted: boolean): void;
 
     /** Follow the host application's lifecycle. Suspending releases the audio
-     *  hardware; a session left open costs power even at zero volume. */
-    suspend(): Promise<void>;
+     *  hardware; a session left open costs power even at zero volume.
+     *
+     *  A suspension lasts until `resume()`: neither a gesture nor an unmute nor
+     *  a level coming back up lifts it. What was playing goes on from where it
+     *  was; a cue asked for in the meantime is skipped, not kept for later.
+     *
+     *  `keepCues` is for a host that is stopped but still in front of someone,
+     *  a pause menu for one: a cue wakes the hardware, sounds alone, and the
+     *  hardware goes off again after it. Call `suspend()` again to pass from one
+     *  kind to the other. */
+    suspend(options?: { keepCues?: boolean }): Promise<void>;
     resume(): Promise<void>;
 
     dispose(): Promise<void>;

@@ -19,6 +19,7 @@ import type {
 } from '../ports/driven';
 import type { AudioEngine, AudioStatus, CueController, MusicController } from '../ports/driving';
 import type { WebAudioGraph } from '../adapters/webaudio/WebAudioGraph';
+import { TrackClaims, type Claim } from './TrackClaims';
 
 /** **`NaN` does not get through here**, and the reason is that a `NaN` gain does
  *  not produce silence: it produces *the previous value*, which in practice is
@@ -53,6 +54,11 @@ export class DefaultAudioEngine implements AudioEngine {
     readonly cues: CueController;
 
     private current: TrackId | null = null;
+    /** The track asked for last: ahead of `current` while it is still being
+     *  decoded, the same as `current` otherwise. */
+    private requested: TrackId | null = null;
+    /** Which tracks the changes in progress still need. */
+    private readonly claims = new TrackClaims();
     private level = 1;
     private duckFactor = 1;
     /** Bumped on every change that invalidates a ramp in flight, so a fade
@@ -124,8 +130,8 @@ export class DefaultAudioEngine implements AudioEngine {
         }
     }
 
-    async suspend(): Promise<void> {
-        await this.deps.graph.suspend();
+    async suspend(options?: { keepCues?: boolean }): Promise<void> {
+        await this.deps.graph.suspend(options);
     }
 
     async resume(): Promise<void> {
@@ -134,6 +140,7 @@ export class DefaultAudioEngine implements AudioEngine {
 
     async dispose(): Promise<void> {
         this.generation += 1;
+        this.requested = null;
         if (this.duckTimer) clearTimeout(this.duckTimer);
         if (this.sleepTimer) clearTimeout(this.sleepTimer);
         this.deps.cues.dispose();
@@ -154,103 +161,38 @@ export class DefaultAudioEngine implements AudioEngine {
             },
 
             play: async (id, path, options) => {
-                if (this.current === id) return;
-                const crossfadeMs = options?.crossfadeMs ?? 800;
+                if (this.current === id) {
+                    // Asked back while something else was on its way: the last
+                    // request wins, so the one still decoding must not take over.
+                    if (this.requested !== id) this.generation += 1;
+                    this.requested = id;
+                    return;
+                }
                 const previous = this.current;
                 const mine = ++this.generation;
-
+                this.requested = id;
+                const incoming = this.claims.take(id);
+                const outgoing = previous === null ? null : this.claims.take(previous);
                 try {
-                    await this.deps.music.preload(id, path);
-                } catch (error) {
-                    this.fail(error, 'preload', id, path);
-                    return;
-                }
-                if (mine !== this.generation) return;
-
-                this.current = id;
-                const target = this.effective();
-
-                // **Muted means silent, including for a track that starts while
-                // muted.** On Web Audio this was free — the master gain is zero
-                // and the context suspended — so the hole only existed on the
-                // native transport, which is outside the graph and hears none
-                // of that. The sample found it on a device: the engine reported
-                // `muted: true` while the platform mixer showed an active track
-                // at −22 dB. The track is still recorded as current, so
-                // `setMuted(false)` starts it, which is what a player expects
-                // from unmuting.
-                if (this.deps.graph.isMuted) {
-                    if (this.outgoing.size > 0) await this.stopOutgoing(id);
-                    if (previous) await this.quietly(() => this.deps.music.stop(previous), 'stop', previous);
-                    if (previous && previous !== id) {
-                        await this.quietly(() => this.deps.music.release(previous), 'release', previous);
-                    }
-                    return;
-                }
-
-                const alignS = options?.alignS;
-                const playAligned = this.deps.music.playAligned?.bind(this.deps.music);
-                if (
-                    previous !== null &&
-                    playAligned &&
-                    alignS !== undefined &&
-                    Number.isFinite(alignS) &&
-                    alignS > 0
-                ) {
-                    await this.handOver(playAligned, id, previous, {
-                        alignS,
-                        fadeMs: Math.max(0, crossfadeMs),
-                        volume: target,
-                    });
-                    return;
-                }
-
-                // A change that does not wait for the beat also takes along
-                // what an earlier one left still sounding.
-                this.fadeOutgoing(id, previous === null ? 0 : crossfadeMs);
-
-                if (previous === null || crossfadeMs <= 0) {
-                    if (previous) await this.quietly(() => this.deps.music.stop(previous), 'stop', previous);
-                    await this.quietly(
-                        () => this.deps.music.play(id, { loop: true, volume: target }),
-                        'play',
-                        id,
-                    );
-                } else {
-                    await this.quietly(
-                        () => this.deps.music.play(id, { loop: true, volume: 0 }),
-                        'play',
-                        id,
-                    );
-                    // **The transport does the fade**, not this layer. The
-                    // first version stepped it here in twenty `setVolume`
-                    // calls, and every write is a gain step on a stream that is
-                    // sounding: on a transport reachable only across a bridge,
-                    // twenty steps in eight hundred milliseconds are audible.
-                    // The intersection principle still holds, but it has to be
-                    // read properly: it is not "the smallest commands", it is
-                    // "the things every transport does better than its caller".
-                    await Promise.all([
-                        this.quietly(() => this.deps.music.fade(id, target, crossfadeMs), 'fade', id),
-                        this.quietly(() => this.deps.music.fade(previous, 0, crossfadeMs), 'fade', previous),
-                    ]);
-                    await this.sleep(crossfadeMs);
-                    if (mine !== this.generation) return;
-                    await this.quietly(() => this.deps.music.stop(previous), 'stop', previous);
-                }
-                if (previous && previous !== id) {
-                    await this.quietly(() => this.deps.music.release(previous), 'release', previous);
+                    await this.change(id, path, previous, mine, options);
+                } finally {
+                    // Here and not at each way out: a change can be overtaken at
+                    // every one of its waits, and a way out that forgot this left
+                    // a decoded track in memory until the page closed.
+                    if (previous !== null && outgoing) await this.letGo(previous, outgoing);
+                    await this.letGo(id, incoming);
                 }
             },
 
             stop: async () => {
                 const id = this.current;
                 this.current = null;
+                this.requested = null;
                 this.generation += 1;
                 if (this.outgoing.size > 0) await this.stopOutgoing(id);
                 if (!id) return;
-                await this.quietly(() => this.deps.music.stop(id), 'stop', id);
-                await this.quietly(() => this.deps.music.release(id), 'release', id);
+                this.claims.forget(id);
+                await this.free(id);
             },
 
             setLevel: (level) => {
@@ -271,7 +213,9 @@ export class DefaultAudioEngine implements AudioEngine {
             },
 
             release: async (id) => {
-                if (id === this.current) return; // releasing what is playing is a stop, not a release
+                // Releasing what is playing is a stop, not a release — and what
+                // is on its way is what is about to play.
+                if (this.isWanted(id)) return;
                 await this.quietly(() => this.deps.music.release(id), 'release', id);
             },
         };
@@ -323,14 +267,120 @@ export class DefaultAudioEngine implements AudioEngine {
         void this.quietly(() => this.deps.music.setVolume(id, this.effective()), 'volume', id);
     }
 
+    // ── one change of track ──────────────────────────────────────────────
+
+    /** Brings `id` in and takes `previous` out. It frees nothing: it may return
+     *  at any wait, overtaken by a newer request, and what it leaves behind is
+     *  `letGo`'s to judge. */
+    private async change(
+        id: TrackId,
+        path: AssetPath,
+        previous: TrackId | null,
+        mine: number,
+        options?: { crossfadeMs?: number; alignS?: number },
+    ): Promise<void> {
+        const crossfadeMs = options?.crossfadeMs ?? 800;
+        try {
+            await this.deps.music.preload(id, path);
+        } catch (error) {
+            this.fail(error, 'preload', id, path);
+            if (mine === this.generation) this.requested = this.current;
+            return;
+        }
+        if (mine !== this.generation) return;
+
+        this.current = id;
+        const target = this.effective();
+
+        // **Muted means silent, including for a track that starts while
+        // muted.** On Web Audio this was free — the master gain is zero
+        // and the context suspended — so the hole only existed on the
+        // native transport, which is outside the graph and hears none
+        // of that. The sample found it on a device: the engine reported
+        // `muted: true` while the platform mixer showed an active track
+        // at −22 dB. The track is still recorded as current, so
+        // `setMuted(false)` starts it, which is what a player expects
+        // from unmuting.
+        if (this.deps.graph.isMuted) {
+            if (this.outgoing.size > 0) await this.stopOutgoing(id);
+            if (previous) await this.quietly(() => this.deps.music.stop(previous), 'stop', previous);
+            return;
+        }
+
+        const alignS = options?.alignS;
+        const playAligned = this.deps.music.playAligned?.bind(this.deps.music);
+        if (
+            previous !== null &&
+            playAligned &&
+            alignS !== undefined &&
+            Number.isFinite(alignS) &&
+            alignS > 0
+        ) {
+            await this.handOver(playAligned, id, previous, {
+                alignS,
+                fadeMs: Math.max(0, crossfadeMs),
+                volume: target,
+            });
+            return;
+        }
+
+        // A change that does not wait for the beat also takes along
+        // what an earlier one left still sounding.
+        this.fadeOutgoing(id, previous === null ? 0 : crossfadeMs);
+
+        if (previous === null || crossfadeMs <= 0) {
+            if (previous) await this.quietly(() => this.deps.music.stop(previous), 'stop', previous);
+            await this.quietly(
+                () => this.deps.music.play(id, { loop: true, volume: target }),
+                'play',
+                id,
+            );
+            return;
+        }
+        await this.quietly(() => this.deps.music.play(id, { loop: true, volume: 0 }), 'play', id);
+        // **The transport does the fade**, not this layer. The
+        // first version stepped it here in twenty `setVolume`
+        // calls, and every write is a gain step on a stream that is
+        // sounding: on a transport reachable only across a bridge,
+        // twenty steps in eight hundred milliseconds are audible.
+        // The intersection principle still holds, but it has to be
+        // read properly: it is not "the smallest commands", it is
+        // "the things every transport does better than its caller".
+        await Promise.all([
+            this.quietly(() => this.deps.music.fade(id, target, crossfadeMs), 'fade', id),
+            this.quietly(() => this.deps.music.fade(previous, 0, crossfadeMs), 'fade', previous),
+        ]);
+        await this.sleep(crossfadeMs);
+    }
+
+    /** Ends one change's hold on a track, and frees the track if nobody is left
+     *  who needs it: no other change in progress, not the one playing, not the
+     *  one on its way. */
+    private async letGo(id: TrackId, claim: Claim): Promise<void> {
+        if (!this.claims.drop(id, claim) || this.isWanted(id)) return;
+        await this.free(id);
+    }
+
+    /** Playing, or on its way to. */
+    private isWanted(id: TrackId): boolean {
+        return id === this.current || id === this.requested;
+    }
+
+    private async free(id: TrackId): Promise<void> {
+        await this.quietly(() => this.deps.music.stop(id), 'stop', id);
+        // Asked for again while it was stopping: the new request counts on the
+        // decoded track being there.
+        if (this.isWanted(id)) return;
+        await this.quietly(() => this.deps.music.release(id), 'release', id);
+    }
+
     // ── the change on the beat ───────────────────────────────────────────
 
     /** **The transport does the whole change**, start, fades and stop, on its
      *  own clock: a start placed from up here would land wherever the main
      *  thread happened to be, which is precisely the thing a change on the beat
-     *  exists to avoid. This layer only keeps the books — which track is still
-     *  audible, so `stop()` and a duck reach it — and releases the old track
-     *  once the transport says it has stopped. */
+     *  exists to avoid. This layer only keeps the books: which track is still
+     *  audible, so `stop()` and a duck reach it. */
     private async handOver(
         playAligned: NonNullable<MusicTransport['playAligned']>,
         id: TrackId,
@@ -347,10 +397,6 @@ export class DefaultAudioEngine implements AudioEngine {
             if (left > 0) this.outgoing.set(previous, left);
             else this.outgoing.delete(previous);
         }
-        // Asked for again while it was fading out: it is the current track
-        // once more, and releasing it would silence it.
-        if (previous === this.current) return;
-        await this.quietly(() => this.deps.music.release(previous), 'release', previous);
     }
 
     /** Fades out whatever a change on the beat left sounding, for a change
@@ -375,8 +421,8 @@ export class DefaultAudioEngine implements AudioEngine {
         for (const out of [...this.outgoing.keys()]) {
             if (out === except) continue;
             this.outgoing.delete(out);
-            await this.quietly(() => this.deps.music.stop(out), 'stop', out);
-            await this.quietly(() => this.deps.music.release(out), 'release', out);
+            this.claims.forget(out);
+            await this.free(out);
         }
     }
 

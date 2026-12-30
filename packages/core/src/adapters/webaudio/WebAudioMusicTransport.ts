@@ -344,20 +344,28 @@ export class WebAudioMusicTransport implements MusicTransport {
         const ctx = this.graph.ensure();
         if (!ctx) return Promise.resolve(null);
 
-        const flight = (async () => {
-            try {
-                const bytes = await this.fetchAsset(path);
-                const decoded = await ctx.decodeAudioData(bytes);
-                this.buffers.set(id, decoded);
-                return decoded;
-            } catch (error) {
-                this.onError(error, { op: 'decode', id, path });
-                return null;
-            } finally {
-                this.loading.delete(id);
-            }
-        })();
+        const flight: Promise<AudioBuffer | null> = this.decode(ctx, id, path).then((decoded) => {
+            // Released while it was decoding: keeping it now would leave it in
+            // memory with nobody who knows it is there.
+            if (this.loading.get(id) !== flight) return null;
+            this.loading.delete(id);
+            if (decoded) this.buffers.set(id, decoded);
+            return decoded;
+        });
         this.loading.set(id, flight);
         return flight;
+    }
+
+    private async decode(
+        ctx: AudioContext,
+        id: TrackId,
+        path: AssetPath,
+    ): Promise<AudioBuffer | null> {
+        try {
+            return await ctx.decodeAudioData(await this.fetchAsset(path));
+        } catch (error) {
+            this.onError(error, { op: 'decode', id, path });
+            return null;
+        }
     }
 }

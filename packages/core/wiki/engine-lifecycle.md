@@ -15,8 +15,35 @@ stateDiagram-v2
     Dormant --> Running: any bus above zero
     Running --> Suspended: suspend() when the application leaves the front
     Suspended --> Running: resume()
+    Suspended --> Suspended: a gesture, an unmute, a level coming back up
     Running --> [*]: dispose()
 ```
+
+## One rule for the hardware
+
+**The hardware is on when it is unlocked and nobody asks for it to be off.** Three things can ask,
+and each one is recorded apart: the host's suspension, mute, and the silence of every bus. Lifting
+one does not switch on what another keeps off.
+
+| who asks | with | until |
+| --- | --- | --- |
+| the host | `suspend()` | `resume()` |
+| the listener | `setMuted(true)` | `setMuted(false)` |
+| the levels | both buses at zero for 1.2 s | a bus above zero |
+
+The rule replaced four places that each called the context by themselves, where the last one to
+speak won. Measured in desktop Chrome on 2026-12-30, on 0.1.1 and on 0.2.0 alike, starting from a
+suspended engine: a later `unlock()`, a return from silence and a `suspend()` made right after a
+`resume()` each left the hardware running, and nothing switched it off again.
+
+Two details make it hold on a real platform, and both live in `HardwarePower`:
+
+- the context's `state` is late. While a `resume()` is in flight it still reads `suspended`, so a
+  suspension that trusted it would do nothing. The last command given is remembered until the
+  platform has carried it out. A `resume()` overtaken this way is answered at once: Chrome would
+  leave it waiting until the next start;
+- the platform changes state by itself, when a phone call ends for one. The rule is checked again on
+  every `statechange`.
 
 ## Starting
 
@@ -24,7 +51,8 @@ Two entry points exist because two platform policies exist, and a host that know
 ships an application that boots silent on a phone without anyone noticing.
 
 - `unlock()` is for a user gesture. It is idempotent and cheap after the first call, so a host can
-  wire it to every handler it owns without reasoning about which one fires first.
+  wire it to every handler it owns without reasoning about which one fires first. It does not lift a
+  suspension: a tap while the host is suspended leaves the hardware off.
 - `tryAutoStart()` attempts to start with no gesture at all and returns whether it worked. Browsers
   refuse; a Capacitor WebView allows it, because Capacitor turns the gesture requirement off. It
   returns a boolean instead of throwing so that the gesture path stays a fallback rather than a
@@ -58,6 +86,22 @@ to hear and nothing to see.
 `suspend()` and `resume()` follow the host application's lifecycle: they release and reacquire the
 hardware when the application leaves and returns to the front. A resume refused outside a gesture is
 not treated as an error.
+
+**What was asked for while the hardware was off is not played when it comes back.** A source started
+on a suspended context waits on its stopped clock, and on resume every one of them sounds in the same
+instant: five cues asked for during a suspension peaked at 2.08 against 0.42 for one, in an offline
+render of 2026-12-30, far above the limiter's ceiling. So a cue asked for while the hardware is off is
+skipped, as one that was never warmed is, and one that was sounding when it went off is dropped
+instead of keeping its tail for later. The one exception is the moment the hardware takes to start: a
+cue asked for then is heard, or the first tap of every session would be silent. Music and held voices
+are not cues: they stay where they were and go on from there.
+
+A host can be stopped and still have someone in front of it: a pause menu has buttons, and buttons
+click. `suspend({ keepCues: true })` is for that. A cue wakes the hardware, sounds, and the hardware
+goes off again a quarter of a second after the last one has ended; the music and the held voices are
+closed off in between, so nothing else is heard. A cue that the platform does not let sound within a
+second of its own length is given up. Mute and silence still win: neither wakes for a cue. Calling
+`suspend()` again passes from one kind to the other.
 
 `dispose()` releases every decoded buffer, stops pending ramps, and closes the context. Ramps in
 flight are invalidated by generation rather than cancelled individually, so a fade whose track was

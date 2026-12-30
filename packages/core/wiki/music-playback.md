@@ -78,6 +78,29 @@ Decoding once and reading from a buffer is not free, and the price is stated so 
 "One track at a time" holds only if a stopped track really gives its memory back, and on iOS 26 it
 did not.
 
+## A track nobody is going to hear is freed
+
+**Rule.** A track that `play` brought in is stopped and released as soon as no change of track in
+progress needs it, unless it is the one playing or the one asked for last.
+
+A change waits three times: for the decode, for the beat when it is aligned, for the end of the fade.
+A newer request can overtake it at each of them, and so can a stop or a mute. Each change therefore
+holds a claim on the two tracks it touches, and gives both back however it ends; the last claim to go
+frees the track (`TrackClaims`). Two things follow, and both are tested:
+
+- an earlier change that ends while a later one is fading the same track does not cut that fade;
+- a track asked for again is never the one freed, including one whose old fade is still running.
+
+Before this, a change that was overtaken left without freeing anything. Measured in desktop Chrome on
+2026-12-30 in a host application: three changes 500 ms apart left three tracks decoded, and five
+overtaken ones left 79 MB where one track was expected.
+
+The last request wins even when it names the track already playing: asking for `b` and then for the
+current `a` again, before `b` is decoded, keeps `a`.
+
+A track released while it is still decoding is not kept when the decode ends. `music.release()` does
+nothing for the track playing and for the one on its way.
+
 ## A stopped source must give its buffer back
 
 **Rule.** When a transport stops a source, it sets the source's buffer to `null` before it
