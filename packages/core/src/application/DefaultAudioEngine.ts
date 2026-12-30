@@ -171,8 +171,8 @@ export class DefaultAudioEngine implements AudioEngine {
                 const previous = this.current;
                 const mine = ++this.generation;
                 this.requested = id;
-                const incoming = this.claims.take(id);
-                const outgoing = previous === null ? null : this.claims.take(previous);
+                const incoming = this.claims.claim(id);
+                const outgoing = previous === null ? null : this.claims.claim(previous);
                 try {
                     await this.change(id, path, previous, mine, options);
                 } finally {
@@ -369,7 +369,7 @@ export class DefaultAudioEngine implements AudioEngine {
      *  who needs it: no other change in progress, not the one playing, not the
      *  one on its way. */
     private async letGo(id: TrackId, claim: Claim): Promise<void> {
-        if (!this.claims.drop(id, claim) || this.isWanted(id)) return;
+        if (!this.claims.giveBack(id, claim) || this.isWanted(id)) return;
         await this.free(id);
     }
 

@@ -15,7 +15,7 @@ export type Claim = symbol;
 export class TrackClaims {
     private readonly byTrack = new Map<TrackId, Set<Claim>>();
 
-    take(id: TrackId): Claim {
+    claim(id: TrackId): Claim {
         const claim: Claim = Symbol(id);
         const claims = this.byTrack.get(id);
         if (claims) claims.add(claim);
@@ -26,7 +26,7 @@ export class TrackClaims {
     /** Gives a claim back, and says whether the track has just been left with
      *  nobody. A claim that was forgotten says no: whoever forgot it has
      *  already dealt with the track. */
-    drop(id: TrackId, claim: Claim): boolean {
+    giveBack(id: TrackId, claim: Claim): boolean {
         const claims = this.byTrack.get(id);
         if (!claims?.delete(claim)) return false;
         if (claims.size > 0) return false;
