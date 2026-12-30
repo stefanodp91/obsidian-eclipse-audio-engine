@@ -106,14 +106,22 @@ instant: five cues asked for during a suspension peaked at 2.08 against 0.42 for
 render of 2026-12-30, far above the limiter's ceiling. So a cue asked for while the hardware is off is
 skipped, as one that was never warmed is, and one that was sounding when it went off is dropped
 instead of keeping its tail for later. The one exception is the moment the hardware takes to start: a
-cue asked for then is heard, or the first tap of every session would be silent. Music and held voices
+cue asked for then is heard, or the first tap of every session would be silent.
+
+**That moment lasts one second.** The platform can also stop the hardware by itself and refuse to
+start it again without a gesture, and nobody has asked for it to be off then. Some platforms turn the
+call down, some answer without starting, some leave it pending and say nothing. Cues used to be
+accepted all that time and to wait: twelve of them over 3.6 s all sounded at the next tap. So a cue
+waits at most a second, or until the platform turns the call down, and from there on the ones asked
+for are skipped. A skipped cue still asks the platform to start, and a gesture that reaches `unlock()`
+opens a new second, so the sound of that tap is heard. Music and held voices
 are not cues: they stay where they were and go on from there.
 
 A host can be stopped and still have someone in front of it: a pause menu has buttons, and buttons
 click. `suspend({ keepCues: true })` is for that. A cue wakes the hardware, sounds, and the hardware
 goes off again a quarter of a second after the last one has ended; the music and the held voices are
-closed off in between, so nothing else is heard. A cue that the platform does not let sound within a
-second of its own length is given up. Mute and silence still win: neither wakes for a cue. Calling
+closed off in between, so nothing else is heard. A cue the platform does not let sound within a
+second is given up. Mute and silence still win: neither wakes for a cue. Calling
 `suspend()` again passes from one kind to the other.
 
 `dispose()` releases every decoded buffer, stops pending ramps, and closes the context. Ramps in

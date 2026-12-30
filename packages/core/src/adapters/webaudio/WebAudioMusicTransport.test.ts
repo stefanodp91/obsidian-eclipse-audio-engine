@@ -360,3 +360,16 @@ describe('a track released while it is still decoding', () => {
         expect(ctx.sources).toHaveLength(1);
     });
 });
+
+describe('a release overtaken by a new request', () => {
+    it('does not take away the track decoded for it', async () => {
+        const { ctx, music, load } = setup();
+        await load('a', 45);
+        await music.play('a', { loop: true, volume: 1 });
+        void music.release('a');
+        await load('a', 45);
+        await music.play('a', { loop: true, volume: 1 });
+        expect(ctx.sources).toHaveLength(2);
+        expect(ctx.sources[1]?.starts).toHaveLength(1);
+    });
+});

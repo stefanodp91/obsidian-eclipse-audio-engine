@@ -15,16 +15,9 @@ import { releaseStoppedSource } from './releaseStoppedSource';
 const RISE_S = 0.08;
 const FALL_S = 0.22;
 
-/** How much longer than its own length a one-shot may take to end before it is
- *  given up, when the hardware had to be woken for it: the time to start the
- *  hardware, with room to spare. Past it the platform has refused, and a cue
- *  left waiting would sound whenever it changes its mind. */
-const WAKE_GRACE_MS = 1000;
-
 interface Shot {
     source: AudioBufferSourceNode;
     tail: AudioNode;
-    deadline: ReturnType<typeof setTimeout> | null;
 }
 
 interface HeldVoice {
@@ -79,7 +72,10 @@ export class WebAudioCueTransport implements CueTransport {
         // The same goes for one asked for while the hardware is off: it would
         // wait on the stopped clock, with every other, and they would all sound
         // together at the resume.
-        if (!this.graph.acceptsCues) return;
+        if (!this.graph.acceptsCues) {
+            this.graph.cueRefused();
+            return;
+        }
 
         const source = ctx.createBufferSource();
         source.buffer = buffer;
@@ -101,19 +97,14 @@ export class WebAudioCueTransport implements CueTransport {
         }
         tail.connect(this.graph.cueBus);
         source.start(ctx.currentTime);
-        const shot: Shot = { source, tail, deadline: null };
+        const shot: Shot = { source, tail };
         this.shots.add(shot);
         source.onended = () => this.endShot(shot);
-        if (this.graph.isHeldForCues) {
-            const patience = buffer.duration * 1000 + WAKE_GRACE_MS;
-            shot.deadline = setTimeout(() => this.dropShot(shot), patience);
-        }
         this.graph.cueStarted();
     }
 
     private endShot(shot: Shot): void {
         if (!this.shots.delete(shot)) return;
-        if (shot.deadline) clearTimeout(shot.deadline);
         try {
             shot.source.disconnect();
             if (shot.tail !== shot.source) shot.tail.disconnect();

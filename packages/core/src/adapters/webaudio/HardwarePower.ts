@@ -18,6 +18,12 @@ export type HostHold = 'none' | 'cues' | 'all';
  *  latency: switching off at that instant would cut the end of the cue. */
 const CUE_TAIL_MS = 250;
 
+/** How long the platform has to start before it counts as refusing, answer or
+ *  no answer: a browser leaves the call pending until a gesture, and says
+ *  nothing. A cue waits this long at most, because one left waiting sounds
+ *  whenever the platform changes its mind, together with all the others. */
+const START_PATIENCE_MS = 1000;
+
 /** A command the platform has not carried out yet. */
 interface Flight {
     readonly to: 'on' | 'off';
@@ -26,12 +32,17 @@ interface Flight {
      *  whoever asked for it must not be left waiting. */
     readonly overtaken: Promise<void>;
     readonly overtake: () => void;
+    /** Calls made so far: only the last one speaks for the platform, an earlier
+     *  one may have been turned down for not being inside a gesture. */
+    calls: number;
+    /** Runs while a start may still arrive in time for a cue. */
+    patience: ReturnType<typeof setTimeout> | null;
 }
 
 function flightTo(to: Flight['to']): Flight {
     let overtake = (): void => {};
     const overtaken = new Promise<void>((resolve) => (overtake = resolve));
-    return { to, overtaken, overtake };
+    return { to, overtaken, overtake, calls: 0, patience: null };
 }
 
 interface Reasons {
@@ -57,9 +68,9 @@ export class HardwarePower {
      *  it would do nothing and lose. */
     private flight: Flight | null = null;
 
-    /** @param onOff called whenever the hardware has no reason to be on, so
-     *  that whoever has a sound under way drops it instead of leaving it to be
-     *  heard at the next resume. */
+    /** @param onOff called whenever the hardware has no reason to be on, or the
+     *  platform refuses to start it, so that whoever has a sound under way drops
+     *  it instead of leaving it to be heard at the next resume. */
     constructor(private readonly onOff: () => void) {}
 
     get unlocked(): boolean {
@@ -79,6 +90,7 @@ export class HardwarePower {
     get acceptsCues(): boolean {
         const { unlocked, muted, dormant, hold } = this.reasons;
         if (!unlocked || muted || dormant || hold === 'all') return false;
+        if (this.state !== 'running' && this.startOverdue) return false;
         // During an interruption the hardware is somebody else's, and a cue
         // would wait for its end. One that wakes the hardware by itself is worth
         // the try, being inside a gesture: if it is refused, it is given up.
@@ -95,7 +107,7 @@ export class HardwarePower {
         if (this.ctx) this.ctx.onstatechange = null;
         this.ctx = null;
         this.flight?.overtake();
-        this.flight = null;
+        this.land();
         this.reasons.unlocked = false;
         this.clearTail();
     }
@@ -104,6 +116,9 @@ export class HardwarePower {
      *  platform has answered. */
     update(change: Partial<Reasons>): Promise<void> {
         Object.assign(this.reasons, change);
+        // Somebody spoke, maybe from inside a gesture: the platform gets a new
+        // chance to start.
+        if (this.flight?.to === 'on') this.bePatient(this.flight);
         return this.apply();
     }
 
@@ -111,6 +126,12 @@ export class HardwarePower {
         this.cuesSounding += 1;
         this.clearTail();
         void this.apply();
+    }
+
+    /** A cue nobody will hear is still a request to start: the only trace of a
+     *  gesture may be the sound of the button. */
+    cueRefused(): void {
+        if (this.wanted) void this.apply();
     }
 
     cueEnded(): void {
@@ -127,6 +148,11 @@ export class HardwarePower {
         const { unlocked, muted, dormant, hold } = this.reasons;
         if (!unlocked || muted || dormant || hold === 'all') return false;
         return hold === 'none' || this.cuesSounding > 0 || this.tail !== null;
+    }
+
+    /** A start asked for and not come, past the time a cue can wait for it. */
+    private get startOverdue(): boolean {
+        return this.flight?.to === 'on' && this.flight.patience === null;
     }
 
     /** iOS has a state the standard does not: `interrupted`, while a call or
@@ -148,21 +174,25 @@ export class HardwarePower {
     private async command(next: Flight['to']): Promise<void> {
         const ctx = this.ctx;
         if (!ctx || this.state === 'closed') return;
-        const there = this.state === (next === 'on' ? 'running' : 'suspended');
         const reversing = this.flight !== null && this.flight.to !== next;
-        if (there && !reversing) return;
-        if (reversing) this.flight?.overtake();
-        const mine = this.flight?.to === next ? this.flight : flightTo(next);
-        this.flight = mine;
+        if (this.isThere(next) && !reversing) return;
+        const mine = this.flight?.to === next ? this.flight : this.depart(next);
+        const call = (mine.calls += 1);
+        let refused = false;
         try {
             // Called in this same turn, never after a wait: inside a gesture,
             // that is what makes the platform accept it.
             const answer = next === 'on' ? ctx.resume() : ctx.suspend();
             await Promise.race([answer, mine.overtaken]);
         } catch {
-            /* refused off a gesture, or on a context that is going away */
+            refused = true; // off a gesture, or on a context that is going away
         }
-        if (this.flight === mine) this.flight = null;
+        if (this.flight === mine && mine.calls === call) {
+            // Answered without starting: it may still be on its way, and the
+            // patience says for how long.
+            if (refused || next === 'off' || this.isThere(next)) this.land();
+            if (refused && next === 'on') this.onOff();
+        }
         // Overtaken by a suspension and landed after it.
         if (next === 'on' && this.state === 'running' && !this.wanted) void this.apply();
     }
@@ -174,8 +204,35 @@ export class HardwarePower {
      *  unanswered does not count as asked: iOS can leave a `resume()` made during
      *  an interruption without an answer, and be suspended when it ends. */
     private onPlatformChange(): void {
+        if (this.flight && this.isThere(this.flight.to)) this.land();
         const wrong = this.wanted ? this.state === 'suspended' : this.state === 'running';
         if (wrong) void this.apply();
+    }
+
+    private isThere(to: Flight['to']): boolean {
+        return this.state === (to === 'on' ? 'running' : 'suspended');
+    }
+
+    private depart(to: Flight['to']): Flight {
+        this.flight?.overtake();
+        this.land();
+        const flight = flightTo(to);
+        this.flight = flight;
+        if (to === 'on') this.bePatient(flight);
+        return flight;
+    }
+
+    private land(): void {
+        if (this.flight?.patience) clearTimeout(this.flight.patience);
+        this.flight = null;
+    }
+
+    private bePatient(flight: Flight): void {
+        if (flight.patience) clearTimeout(flight.patience);
+        flight.patience = setTimeout(() => {
+            flight.patience = null;
+            this.onOff();
+        }, START_PATIENCE_MS);
     }
 
     private clearTail(): void {

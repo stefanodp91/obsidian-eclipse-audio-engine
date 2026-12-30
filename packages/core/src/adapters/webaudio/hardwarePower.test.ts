@@ -84,6 +84,8 @@ class FakeContext {
     static last: FakeContext;
     /** A platform that takes the call and never starts. */
     static refuses = false;
+    /** A platform that turns the call down out loud, as one off a gesture. */
+    static rejects = false;
     /** A platform that leaves the call unanswered until a gesture, as a browser
      *  does: the promise settles when a later `resume()` is let through. */
     static waits = false;
@@ -109,6 +111,7 @@ class FakeContext {
         this.listen();
     }
     async resume(): Promise<void> {
+        if (FakeContext.rejects) throw new Error('not allowed');
         if (FakeContext.waits) return new Promise((r) => this.unanswered.push(r));
         if (FakeContext.refuses || this.state === 'running') return;
         this.resuming = true;
@@ -190,6 +193,7 @@ beforeEach(() => {
     vi.useFakeTimers();
     vi.stubGlobal('AudioContext', FakeContext);
     FakeContext.refuses = false;
+    FakeContext.rejects = false;
     FakeContext.waits = false;
     FakeContext.strands = false;
 });
@@ -333,6 +337,24 @@ describe('a start without a gesture that the platform left unanswered', () => {
     });
 });
 
+describe('a mute kept from an earlier session', () => {
+    it('leaves the music asked for meanwhile ready to sound at the unmute', async () => {
+        const engine = createAudioEngine({
+            fetchAsset: async (path) => new TextEncoder().encode(path).buffer as ArrayBuffer,
+            mutePreference: inMemoryMutePreference(true),
+        });
+        engine.unlock();
+        await engine.music.play('track', 'track');
+        await pass();
+        expect(FakeContext.last.state).toBe('suspended');
+        engine.setMuted(false);
+        await pass();
+        expect(FakeContext.last.state).toBe('running');
+        expect(music()?.started).toBe(true);
+        expect(music()?.audible).toBe(true);
+    });
+});
+
 describe('cues asked for while the hardware is off', () => {
     it('are not played when it comes back', async () => {
         const engine = await running();
@@ -382,6 +404,46 @@ describe('cues asked for while the hardware is off', () => {
         await pass();
         expect(FakeContext.last.heard).toEqual(['click']);
     });
+});
+
+// Nobody asked for the hardware to be off: the platform stopped it, and does not
+// let it start again without a gesture. A run of cues asked for meanwhile must
+// not be waiting for that gesture.
+describe('cues asked for while the platform refuses to start', () => {
+    const refusals = {
+        'turning the call down': { rejects: true },
+        'answering without starting': { refuses: true },
+        'leaving the call unanswered': { waits: true },
+    };
+    for (const [how, refusal] of Object.entries(refusals)) {
+        it(`are not heard together at the next gesture, ${how}`, async () => {
+            const engine = await running();
+            Object.assign(FakeContext, refusal);
+            FakeContext.last.become('suspended');
+            for (let i = 0; i < 12; i += 1) {
+                click(engine);
+                await pass(300);
+            }
+            Object.assign(FakeContext, { rejects: false, refuses: false, waits: false });
+            engine.unlock();
+            await pass();
+            expect(FakeContext.last.state).toBe('running');
+            expect(FakeContext.last.heard).toEqual([]);
+        });
+
+        it(`do not take away the sound of that gesture, ${how}`, async () => {
+            const engine = await running();
+            Object.assign(FakeContext, refusal);
+            FakeContext.last.become('suspended');
+            click(engine);
+            await pass(3000);
+            Object.assign(FakeContext, { rejects: false, refuses: false, waits: false });
+            engine.unlock();
+            click(engine);
+            await pass();
+            expect(FakeContext.last.heard).toEqual(['click']);
+        });
+    }
 });
 
 describe('a suspension that keeps the cues', () => {

@@ -189,10 +189,11 @@ export class DefaultAudioEngine implements AudioEngine {
                 this.current = null;
                 this.requested = null;
                 this.generation += 1;
-                if (this.outgoing.size > 0) await this.stopOutgoing(id);
-                if (!id) return;
-                this.claims.forget(id);
-                await this.free(id);
+                // Every track is told in this same turn: one asked for again
+                // right after must not be reached by this stop later on.
+                const others = this.stopOutgoing(id);
+                if (id) this.claims.forget(id);
+                await Promise.all([others, id ? this.free(id) : null]);
             },
 
             setLevel: (level) => {
@@ -293,17 +294,27 @@ export class DefaultAudioEngine implements AudioEngine {
         const target = this.effective();
 
         // **Muted means silent, including for a track that starts while
-        // muted.** On Web Audio this was free — the master gain is zero
-        // and the context suspended — so the hole only existed on the
+        // muted.** The change is made at once, as nobody would hear a fade. On
+        // Web Audio the silence is free — the master gain is zero and the
+        // context suspended — so the hole only existed on the
         // native transport, which is outside the graph and hears none
         // of that. The sample found it on a device: the engine reported
         // `muted: true` while the platform mixer showed an active track
-        // at −22 dB. The track is still recorded as current, so
+        // at −22 dB. There the track is only recorded as current, and
         // `setMuted(false)` starts it, which is what a player expects
         // from unmuting.
         if (this.deps.graph.isMuted) {
-            if (this.outgoing.size > 0) await this.stopOutgoing(id);
+            await this.stopOutgoing(id);
             if (previous) await this.quietly(() => this.deps.music.stop(previous), 'stop', previous);
+            // Inside the graph it can start now: the clock stands still, so it
+            // costs nothing, and nobody would start it after the unmute.
+            if (this.deps.music.kind === 'web-audio' && mine === this.generation) {
+                await this.quietly(
+                    () => this.deps.music.play(id, { loop: true, volume: target }),
+                    'play',
+                    id,
+                );
+            }
             return;
         }
 
@@ -418,12 +429,12 @@ export class DefaultAudioEngine implements AudioEngine {
     /** `stop()` means silence, including for a track still waiting for the
      *  beat to fade out. */
     private async stopOutgoing(except: TrackId | null): Promise<void> {
-        for (const out of [...this.outgoing.keys()]) {
-            if (out === except) continue;
+        const tracks = [...this.outgoing.keys()].filter((out) => out !== except);
+        for (const out of tracks) {
             this.outgoing.delete(out);
             this.claims.forget(out);
-            await this.free(out);
         }
+        await Promise.all(tracks.map((out) => this.free(out)));
     }
 
     /** **The hardware switches itself off when there is nothing left to

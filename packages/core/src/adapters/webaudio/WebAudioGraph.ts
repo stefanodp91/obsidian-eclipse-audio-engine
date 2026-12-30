@@ -84,11 +84,6 @@ export class WebAudioGraph {
         return this.power.acceptsCues;
     }
 
-    /** True during a suspension that keeps the cues. */
-    get isHeldForCues(): boolean {
-        return this.power.hold === 'cues';
-    }
-
     /** Puts the hardware to sleep, or wakes it, without touching mute.
      *
      *  **Why a gain of zero is not enough.** An open audio session costs power
@@ -178,6 +173,11 @@ export class WebAudioGraph {
         // be closed already when the hardware comes on, not on its way there.
         if (this.gated && this.ctx?.state !== 'running') this.closeAtOnce();
         this.power.cueStarted();
+    }
+
+    /** One was asked for and could not be: see `HardwarePower`. */
+    cueRefused(): void {
+        this.power.cueRefused();
     }
 
     cueEnded(): void {

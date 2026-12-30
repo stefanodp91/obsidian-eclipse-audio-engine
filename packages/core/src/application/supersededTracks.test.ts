@@ -252,6 +252,19 @@ describe('a track asked for again while it is being freed', () => {
 });
 
 describe('a change on the beat overtaken by another', () => {
+    it('plays the track asked for again in the same turn as the stop', async () => {
+        const { engine, music, fades, ask } = setup(new AligningMemoryTransport());
+        await ask('a');
+        await ask('b', { alignS: 7.5 });
+        void engine.music.stop();
+        await ask('b');
+        await music.beat.openAll();
+        await fades.openAll();
+        expect(engine.status().playing).toBe('b');
+        expect([...music.sounding]).toEqual(['b']);
+        expect(left(music)).toEqual(['b']);
+    });
+
     it('leaves only the last track decoded', async () => {
         const { music, fades, ask } = setup(new AligningMemoryTransport());
         await ask('a');
@@ -273,6 +286,24 @@ describe('a change on the beat overtaken by another', () => {
         await fades.openAll();
         expect(engine.status().playing).toBe('a');
         expect(left(music)).toEqual(['a']);
+    });
+});
+
+describe('a track asked for while muted', () => {
+    // The hardware is off and its clock stands still: starting the track costs
+    // nothing, and it is what makes it be there when the sound comes back.
+    it('is the one that sounds after unmuting, alone', async () => {
+        for (const options of [{}, { crossfadeMs: 0 }, { alignS: 7.5 }]) {
+            const { engine, music, fades, ask } = setup(new AligningMemoryTransport());
+            await ask('a');
+            engine.setMuted(true);
+            await ask('b', options);
+            engine.setMuted(false);
+            await music.beat.openAll();
+            await fades.openAll();
+            expect([...music.sounding]).toEqual(['b']);
+            expect(left(music)).toEqual(['b']);
+        }
     });
 });
 

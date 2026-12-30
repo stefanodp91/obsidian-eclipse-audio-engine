@@ -20,7 +20,7 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   to come back has to call `resume()`.
 - A cue asked for while the hardware is off is skipped instead of being kept for the resume, and one
   that was sounding when it went off is dropped. A cue asked for while the hardware is starting is
-  still heard.
+  still heard, for up to a second: past that the platform has refused, and the cue is given up.
 
 ### Fixed
 
@@ -37,6 +37,12 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Asking for the playing track again while another was still decoding left the other one to take over.
   The last request now wins.
 - A music track released while it was decoding was kept in memory when the decode ended.
+- Cues asked for while the platform refused to start the hardware, with no suspension by the host, were
+  all heard together at the next gesture.
+- A track asked for again right after a `stop()` nobody waited for could stay silent until the next
+  change: the stop, still under way, took its decoded buffer away, or stopped it after a change on the
+  beat.
+- A track asked for while muted had no voice after the unmute.
 
 ### Verified
 

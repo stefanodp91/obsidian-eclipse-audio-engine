@@ -208,9 +208,11 @@ export class WebAudioMusicTransport implements MusicTransport {
     }
 
     async release(id: TrackId): Promise<void> {
-        await this.stop(id);
+        // In this same turn, before any wait: a track asked for again meanwhile
+        // must find it gone and decode it, not find it and have it taken away.
         this.buffers.delete(id);
         this.loading.delete(id);
+        await this.stop(id);
     }
 
     async dispose(): Promise<void> {
