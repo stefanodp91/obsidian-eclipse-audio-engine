@@ -330,6 +330,17 @@ describe('a track asked for while muted', () => {
 });
 
 describe('a release asked for by the host', () => {
+    it('does not take away a warm track asked for in the same turn', async () => {
+        const { engine, music, fades } = setup(new MemoryTransport());
+        await engine.music.warm('b', 'audio/b.m4a');
+        void engine.music.play('b', 'audio/b.m4a');
+        await engine.music.release('b');
+        await settle();
+        await fades.openAll();
+        expect([...music.sounding]).toEqual(['b']);
+        expect(music.silentStarts).toEqual([]);
+    });
+
     it('does not take away the track that is on its way', async () => {
         const { engine, music, fades, ask } = setup(new MemoryTransport());
         await ask('menu');

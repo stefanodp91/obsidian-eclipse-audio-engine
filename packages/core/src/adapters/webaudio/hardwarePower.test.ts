@@ -114,6 +114,8 @@ class FakeContext {
     static startMs = SWITCH_MS;
     /** How many times it was asked to start. */
     asks = 0;
+    /** And to stop. */
+    stops = 0;
     private readonly gains: FakeGain[] = [];
     state: State = 'suspended';
     currentTime = 0;
@@ -151,6 +153,7 @@ class FakeContext {
         for (const answer of this.unanswered.splice(0)) answer();
     }
     async suspend(): Promise<void> {
+        this.stops += 1;
         // WebKit answers when the interruption ends, and until then is still in it.
         if (this.state === 'interrupted') return new Promise((r) => this.unanswered.push(r));
         if (FakeContext.strands) this.resuming = false;
@@ -290,6 +293,15 @@ describe('the hardware stays off while somebody asks for it', () => {
         void engine.suspend();
         await pass();
         expect(FakeContext.last.state).toBe('suspended');
+    });
+
+    it('and is given at once, without waiting for that resume to land', async () => {
+        const engine = await running();
+        await Promise.all([engine.suspend(), pass()]);
+        FakeContext.last.stops = 0;
+        void engine.resume(); // the state still says suspended
+        void engine.suspend();
+        expect(FakeContext.last.stops).toBe(1);
     });
 
     it('a resume that arrives while a suspension is in flight wins', async () => {
