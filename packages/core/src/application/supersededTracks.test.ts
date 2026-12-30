@@ -39,6 +39,7 @@ class MemoryTransport implements MusicTransport {
     readonly decoded = new Set<TrackId>();
     readonly sounding = new Set<TrackId>();
     readonly silentStarts: TrackId[] = [];
+    readonly starts: TrackId[] = [];
     readonly decodes = new Map<TrackId, Gate>();
     readonly beat = new Gate();
 
@@ -54,6 +55,7 @@ class MemoryTransport implements MusicTransport {
         this.decoded.add(id);
     }
     async play(id: TrackId): Promise<void> {
+        this.starts.push(id);
         if (this.decoded.has(id)) this.sounding.add(id);
         else this.silentStarts.push(id);
     }
@@ -61,7 +63,13 @@ class MemoryTransport implements MusicTransport {
     async fade(): Promise<void> {}
     async stop(id: TrackId): Promise<void> {
         this.sounding.delete(id);
+        await this.stopping?.wait();
     }
+    /** From now on a stop ends when the test says so, as across a bridge. */
+    slowStop(): Gate {
+        return (this.stopping = new Gate());
+    }
+    private stopping: Gate | null = null;
     async release(id: TrackId): Promise<void> {
         this.sounding.delete(id);
         this.decoded.delete(id);
@@ -286,6 +294,20 @@ describe('a change on the beat overtaken by another', () => {
         await fades.openAll();
         expect(engine.status().playing).toBe('a');
         expect(left(music)).toEqual(['a']);
+    });
+});
+
+describe('a change overtaken while the track before it is stopping', () => {
+    it('does not start its own', async () => {
+        const { engine, music, ask } = setup(new MemoryTransport());
+        await ask('a');
+        const stopping = music.slowStop();
+        await ask('b', { crossfadeMs: 0 });
+        void engine.music.stop();
+        await stopping.openAll();
+        expect(engine.status().playing).toBeNull();
+        expect(music.starts).toEqual(['a']);
+        expect(left(music)).toEqual([]);
     });
 });
 

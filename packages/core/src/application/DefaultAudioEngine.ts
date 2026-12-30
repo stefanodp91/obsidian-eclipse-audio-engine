@@ -341,6 +341,7 @@ export class DefaultAudioEngine implements AudioEngine {
 
         if (previous === null || crossfadeMs <= 0) {
             if (previous) await this.quietly(() => this.deps.music.stop(previous), 'stop', previous);
+            if (mine !== this.generation) return;
             await this.quietly(
                 () => this.deps.music.play(id, { loop: true, volume: target }),
                 'play',

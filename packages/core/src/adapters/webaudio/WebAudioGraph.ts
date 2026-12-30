@@ -108,7 +108,7 @@ export class WebAudioGraph {
      *  suspension: a tap while the host is suspended leaves the hardware off. */
     unlock(): AudioContext | null {
         const ctx = this.ctx ?? this.build();
-        void this.power.update({ unlocked: true });
+        void this.power.gesture();
         return ctx;
     }
 

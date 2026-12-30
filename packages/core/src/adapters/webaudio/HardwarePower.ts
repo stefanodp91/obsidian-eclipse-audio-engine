@@ -67,6 +67,8 @@ export class HardwarePower {
      *  flight the context still says `suspended`, and a suspension that trusted
      *  it would do nothing and lose. */
     private flight: Flight | null = null;
+    /** A gesture made since the last change of state, not yet spent by a cue. */
+    private gestured = false;
 
     /** @param onOff called whenever the hardware has no reason to be on, or the
      *  platform refuses to start it, so that whoever has a sound under way drops
@@ -91,10 +93,11 @@ export class HardwarePower {
         const { unlocked, muted, dormant, hold } = this.reasons;
         if (!unlocked || muted || dormant || hold === 'all') return false;
         if (this.state !== 'running' && this.startOverdue) return false;
-        // During an interruption the hardware is somebody else's, and a cue
-        // would wait for its end. One that wakes the hardware by itself is worth
-        // the try, being inside a gesture: if it is refused, it is given up.
-        return hold === 'cues' || this.state !== 'interrupted';
+        // During an interruption the hardware is somebody else's, and asking for
+        // it back can end it: a cue must not take the sound away from a call or
+        // an alarm. The exception is the sound of a gesture, where a cue is what
+        // wakes the hardware: if it is refused, it is given up.
+        return this.state !== 'interrupted' || (hold === 'cues' && this.gestured);
     }
 
     attach(ctx: AudioContext): void {
@@ -117,21 +120,31 @@ export class HardwarePower {
     update(change: Partial<Reasons>): Promise<void> {
         Object.assign(this.reasons, change);
         // Somebody spoke, maybe from inside a gesture: the platform gets a new
-        // chance to start.
-        if (this.flight?.to === 'on') this.bePatient(this.flight);
+        // chance to start. Only once the one before is over, or a finger that
+        // keeps tapping would keep every cue waiting.
+        if (this.flight?.to === 'on' && this.startOverdue) this.bePatient(this.flight);
         return this.apply();
     }
 
+    /** Somebody touched the application: the graph is unlocked, and even an
+     *  interruption may be ended. */
+    gesture(): Promise<void> {
+        this.gestured = true;
+        return this.update({ unlocked: true });
+    }
+
     cueStarted(): void {
+        this.gestured = false;
         this.cuesSounding += 1;
         this.clearTail();
         void this.apply();
     }
 
     /** A cue nobody will hear is still a request to start: the only trace of a
-     *  gesture may be the sound of the button. */
+     *  gesture may be the sound of the button. Not during an interruption, where
+     *  a start takes the hardware from somebody. */
     cueRefused(): void {
-        if (this.wanted) void this.apply();
+        if (this.wanted && this.state !== 'interrupted') void this.apply();
     }
 
     cueEnded(): void {
@@ -204,6 +217,7 @@ export class HardwarePower {
      *  unanswered does not count as asked: iOS can leave a `resume()` made during
      *  an interruption without an answer, and be suspended when it ends. */
     private onPlatformChange(): void {
+        this.gestured = false;
         if (this.flight && this.isThere(this.flight.to)) this.land();
         const wrong = this.wanted ? this.state === 'suspended' : this.state === 'running';
         if (wrong) void this.apply();

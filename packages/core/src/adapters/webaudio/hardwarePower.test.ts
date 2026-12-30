@@ -19,20 +19,35 @@ import type { AudioEngine } from '../../ports/driving';
 
 /** How long the fake platform takes to start or stop the hardware. */
 const SWITCH_MS = 40;
+/** How long a ramp set on a stopped clock takes to land once it runs again. */
+const RAMP_MS = 60;
+/** A finger that keeps tapping. */
+const TAP_MS = 300;
 /** Long enough for the hardware to go off once the last cue has ended. */
 const SETTLED_MS = 1000;
 
+/** A value set at once is there at once. A ramp needs the clock: set while it
+ *  stands still, it lands only after the hardware has been on for a while. */
 class FakeParam {
     value = 1;
-    cancelScheduledValues(): void {}
+    private ramp: number | null = null;
+    constructor(private readonly ctx: FakeContext) {}
+    cancelScheduledValues(): void {
+        this.ramp = null;
+    }
     setValueAtTime(v: number): void {
         this.value = v;
     }
     setTargetAtTime(v: number): void {
-        this.value = v;
+        if (this.ctx.state === 'running') this.value = v;
+        else this.ramp = v;
     }
     linearRampToValueAtTime(v: number): void {
-        this.value = v;
+        this.setTargetAtTime(v);
+    }
+    land(): void {
+        if (this.ramp !== null) this.value = this.ramp;
+        this.ramp = null;
     }
 }
 
@@ -47,7 +62,11 @@ class FakeNode {
 }
 
 class FakeGain extends FakeNode {
-    readonly gain = new FakeParam();
+    readonly gain: FakeParam;
+    constructor(ctx: FakeContext) {
+        super();
+        this.gain = new FakeParam(ctx);
+    }
 }
 
 class FakeSource extends FakeNode {
@@ -92,6 +111,10 @@ class FakeContext {
     /** A platform where a `suspend()` does overtake a `resume()` in flight, and
      *  leaves its promise unanswered until the next start. Chrome does. */
     static strands = false;
+    static startMs = SWITCH_MS;
+    /** How many times it was asked to start. */
+    asks = 0;
+    private readonly gains: FakeGain[] = [];
     state: State = 'suspended';
     currentTime = 0;
     readonly destination = new FakeNode();
@@ -109,13 +132,17 @@ class FakeContext {
         this.state = state;
         this.onstatechange?.();
         this.listen();
+        if (state === 'running') {
+            setTimeout(() => this.gains.forEach((node) => node.gain.land()), RAMP_MS);
+        }
     }
     async resume(): Promise<void> {
+        this.asks += 1;
         if (FakeContext.rejects) throw new Error('not allowed');
         if (FakeContext.waits) return new Promise((r) => this.unanswered.push(r));
         if (FakeContext.refuses || this.state === 'running') return;
         this.resuming = true;
-        await new Promise((r) => setTimeout(r, SWITCH_MS));
+        await new Promise((r) => setTimeout(r, FakeContext.startMs));
         if (FakeContext.strands && !this.resuming) {
             return new Promise((r) => this.unanswered.push(r));
         }
@@ -124,6 +151,8 @@ class FakeContext {
         for (const answer of this.unanswered.splice(0)) answer();
     }
     async suspend(): Promise<void> {
+        // WebKit answers when the interruption ends, and until then is still in it.
+        if (this.state === 'interrupted') return new Promise((r) => this.unanswered.push(r));
         if (FakeContext.strands) this.resuming = false;
         if (this.resuming || this.state === 'suspended') return;
         await new Promise((r) => setTimeout(r, SWITCH_MS));
@@ -144,10 +173,12 @@ class FakeContext {
         }
     }
     createGain(): FakeGain {
-        return new FakeGain();
+        const node = new FakeGain(this);
+        this.gains.push(node);
+        return node;
     }
     createDynamicsCompressor(): FakeNode {
-        const param = () => new FakeParam();
+        const param = () => new FakeParam(this);
         return Object.assign(new FakeNode(), {
             threshold: param(),
             knee: param(),
@@ -157,7 +188,7 @@ class FakeContext {
         });
     }
     createStereoPanner(): FakeNode {
-        return Object.assign(new FakeNode(), { pan: new FakeParam() });
+        return Object.assign(new FakeNode(), { pan: new FakeParam(this) });
     }
     createBufferSource(): FakeSource {
         return new FakeSource(this);
@@ -170,6 +201,11 @@ class FakeContext {
 const pass = (ms = SETTLED_MS) => vi.advanceTimersByTimeAsync(ms);
 const click = (engine: AudioEngine, times = 1) => {
     for (let i = 0; i < times; i += 1) engine.cues.play('click');
+};
+/** What a button does: the gesture, and its sound. */
+const tap = (engine: AudioEngine) => {
+    engine.unlock();
+    click(engine);
 };
 const music = () => FakeContext.last.sources.find((s) => s.loop && s.buffer?.path === 'track');
 
@@ -196,6 +232,7 @@ beforeEach(() => {
     FakeContext.rejects = false;
     FakeContext.waits = false;
     FakeContext.strands = false;
+    FakeContext.startMs = SWITCH_MS;
 });
 afterEach(() => {
     vi.useRealTimers();
@@ -446,6 +483,51 @@ describe('cues asked for while the platform refuses to start', () => {
     }
 });
 
+describe('a cue that is skipped', () => {
+    it('still asks the platform to start, for a host whose buttons only make a sound', async () => {
+        const engine = await running();
+        FakeContext.waits = true;
+        FakeContext.last.become('suspended');
+        click(engine);
+        await pass(3000);
+        FakeContext.waits = false; // the next click is inside a gesture
+        click(engine);
+        await pass();
+        expect(FakeContext.last.state).toBe('running');
+        expect(FakeContext.last.heard).toEqual([]);
+    });
+});
+
+// The second a cue may wait is one, whoever keeps asking and however often.
+describe('how long a cue waits for the hardware', () => {
+    for (const [startMs, heard] of [[950, ['click']], [1050, []]] as const) {
+        it(`${heard.length > 0 ? 'is enough' : 'is over'} when it starts in ${startMs} ms`, async () => {
+            const engine = await running();
+            await Promise.all([engine.suspend(), pass()]);
+            FakeContext.startMs = startMs;
+            void engine.resume();
+            click(engine);
+            await pass(3000);
+            expect(FakeContext.last.state).toBe('running');
+            expect(FakeContext.last.heard).toEqual(heard);
+        });
+    }
+
+    it('does not start again at every tap', async () => {
+        const engine = await running();
+        FakeContext.waits = true;
+        FakeContext.last.become('suspended');
+        // The first second is over at the fourth tap, and the fifth opens another.
+        for (let i = 0; i < 5; i += 1) {
+            tap(engine);
+            await pass(TAP_MS);
+        }
+        FakeContext.last.become('running');
+        await pass();
+        expect(FakeContext.last.heard).toEqual(['click']);
+    });
+});
+
 describe('a suspension that keeps the cues', () => {
     const paused = async () => {
         const engine = await running();
@@ -481,6 +563,25 @@ describe('a suspension that keeps the cues', () => {
         await pass();
         expect(music()?.audible).toBe(true);
         expect(hum?.audible).toBe(true);
+    });
+
+    it('has the music closed already when it wakes, even if it was asked for on a stopped clock', async () => {
+        const engine = await running();
+        await Promise.all([engine.suspend(), pass()]); // in the background, from a run
+        await Promise.all([engine.suspend({ keepCues: true }), pass()]); // back, on a pause
+        click(engine);
+        await pass(SWITCH_MS + 1);
+        expect(FakeContext.last.state).toBe('running');
+        expect(music()?.audible).toBe(false);
+    });
+
+    it('stays on a little after the cue, for what the speaker has not played yet', async () => {
+        const engine = await paused();
+        click(engine);
+        await pass(SWITCH_MS + 200 + 200);
+        expect(FakeContext.last.state).toBe('running');
+        await pass(200);
+        expect(FakeContext.last.state).toBe('suspended');
     });
 
     it('stays on until the last of several cues has ended', async () => {
@@ -582,15 +683,64 @@ describe('an interruption', () => {
         expect(FakeContext.last.state).toBe('running');
     });
 
-    it('does not leave the clicks of a pause silent after it', async () => {
+    // Asking for the hardware back can end the interruption: a sound of the game
+    // must not take it from a call, an alarm or a voice assistant.
+    it('is not ended by a cue, in a run or in a pause', async () => {
+        for (const hold of [null, { keepCues: true }]) {
+            const engine = await running();
+            if (hold) await Promise.all([engine.suspend(hold), pass()]);
+            FakeContext.last.become('interrupted');
+            FakeContext.last.asks = 0;
+            for (let i = 0; i < 20; i += 1) {
+                click(engine);
+                await pass(TAP_MS);
+            }
+            expect(FakeContext.last.asks).toBe(0);
+            expect(FakeContext.last.state).toBe('interrupted');
+        }
+    });
+
+    it('does not leave the clicks of a pause silent after it: the gesture brings them back', async () => {
         const engine = await running();
         await Promise.all([engine.suspend({ keepCues: true }), pass()]);
-        FakeContext.last.become('interrupted');
-        click(engine);
+        FakeContext.last.become('interrupted'); // over, but nobody said so
+        tap(engine);
         await pass(SWITCH_MS * 2);
         expect(FakeContext.last.heard).toEqual(['click']);
         await pass();
         expect(FakeContext.last.state).toBe('suspended');
+    });
+
+    it('a gesture counts for its own sound, not for the ones after, nor from before it', async () => {
+        const engine = await running();
+        await Promise.all([engine.suspend({ keepCues: true }), pass()]);
+        engine.unlock();
+        FakeContext.last.become('interrupted');
+        FakeContext.waits = true;
+        FakeContext.last.asks = 0;
+        click(engine);
+        expect(FakeContext.last.asks).toBe(0);
+        tap(engine);
+        expect(FakeContext.last.asks).toBe(1);
+        await pass(3000);
+        click(engine);
+        expect(FakeContext.last.asks).toBe(1);
+    });
+
+    it('does not keep the taps made during it for its end', async () => {
+        const engine = await running();
+        await Promise.all([engine.suspend({ keepCues: true }), pass()]);
+        FakeContext.last.become('interrupted');
+        FakeContext.waits = true;
+        for (let i = 0; i < 10; i += 1) {
+            tap(engine);
+            await pass(TAP_MS * 2);
+        }
+        await pass(3000);
+        FakeContext.waits = false;
+        FakeContext.last.become('suspended');
+        await pass();
+        expect(FakeContext.last.heard).toEqual([]);
     });
 
     it('that goes on refusing does not keep the clicks for later', async () => {
@@ -598,10 +748,52 @@ describe('an interruption', () => {
         await Promise.all([engine.suspend({ keepCues: true }), pass()]);
         FakeContext.last.become('interrupted');
         FakeContext.refuses = true;
+        engine.unlock();
         click(engine, 3);
         await pass(5000);
         FakeContext.refuses = false;
         await Promise.all([engine.resume(), pass()]);
         expect(FakeContext.last.heard).toEqual([]);
+    });
+});
+
+describe('a disposed engine', () => {
+    const left = {
+        'while the hardware is starting': async (engine: AudioEngine) => {
+            await Promise.all([engine.suspend(), pass()]);
+            FakeContext.waits = true;
+            void engine.resume();
+        },
+        'just after a cue': async (engine: AudioEngine) => {
+            await Promise.all([engine.suspend({ keepCues: true }), pass()]);
+            click(engine);
+            await pass(SWITCH_MS + 200 + 100); // ended: the tail is running
+        },
+    };
+    for (const [when, leave] of Object.entries(left)) {
+        it(`leaves no timer behind, ${when}`, async () => {
+            const engine = await running();
+            await leave(engine);
+            await engine.dispose();
+            await pass(0);
+            expect(vi.getTimerCount()).toBe(0);
+        });
+    }
+
+    it('answers whoever was waiting for a start', async () => {
+        const engine = await running();
+        await Promise.all([engine.suspend(), pass()]);
+        FakeContext.waits = true;
+        const waiting = engine.resume().then(() => 'answered');
+        await engine.dispose();
+        await pass();
+        expect(await Promise.race([waiting, 'unanswered'])).toBe('answered');
+    });
+
+    it('does not listen to its context any more', async () => {
+        const engine = await running();
+        const ctx = FakeContext.last;
+        await engine.dispose();
+        expect(ctx.onstatechange).toBeNull();
     });
 });

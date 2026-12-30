@@ -29,8 +29,8 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   now decides, and it is checked again when the platform changes state by itself. See
   `packages/core/wiki/engine-lifecycle.md`.
 - An interruption on iOS (the `interrupted` state) is now part of the rule: `resume()` acts on it, a
-  resume left unanswered during it is asked for again when it ends, and the clicks of a suspension
-  that keeps the cues are not lost after it.
+  resume left unanswered during it is asked for again when it ends. A cue never ends an interruption;
+  a gesture does, and after `unlock()` the click of a pause menu is heard again.
 - A track overtaken by a newer request stayed decoded for good, 18-35 MB at a time: while it was still
   decoding, or while it was fading, or when a stop cut into the crossfade. It is now freed by the last
   change that needed it. See `packages/core/wiki/music-playback.md`.
@@ -43,6 +43,8 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   change: the stop, still under way, took its decoded buffer away, or stopped it after a change on the
   beat.
 - A track asked for while muted had no voice after the unmute.
+- A change without a fade, overtaken while the previous track was still stopping, started its own track
+  anyway.
 
 ### Verified
 

@@ -53,8 +53,13 @@ While a phone call or another application holds the audio session, iOS puts the 
 - `resume()` acts on it as on a suspension;
 - the call may be left without an answer, and the context may be `suspended` when the interruption
   ends. So on a `statechange` the rule is applied again even with a command still unanswered;
-- a cue asked for meanwhile is skipped, as it would wait for the end of the call. During a suspension
-  that keeps the cues it is tried instead, since it comes from a gesture and is given up if refused.
+- **a cue never asks for the hardware back**, and is skipped. In WebKit a `resume()` that is let
+  through during an interruption makes the session play again, which ends the interruption: a sound of
+  the application would silence an alarm or a voice assistant. Only `resume()`, from a host back in
+  front, and `unlock()`, from a gesture, may do that;
+- during a suspension that keeps the cues, the hardware wakes for a cue and not for the gesture, so
+  there one cue after each `unlock()` may ask for it. A host that wants the clicks of its pause menu
+  back after a call has to call `unlock()` at every tap.
 
 Covered by tests on a fake platform. **Not measured on a device yet.**
 
@@ -114,7 +119,7 @@ call down, some answer without starting, some leave it pending and say nothing. 
 accepted all that time and to wait: twelve of them over 3.6 s all sounded at the next tap. So a cue
 waits at most a second, or until the platform turns the call down, and from there on the ones asked
 for are skipped. A skipped cue still asks the platform to start, and a gesture that reaches `unlock()`
-opens a new second, so the sound of that tap is heard. Music and held voices
+once the second is over opens a new one, so the sound of that tap is heard. Music and held voices
 are not cues: they stay where they were and go on from there.
 
 A host can be stopped and still have someone in front of it: a pause menu has buttons, and buttons
