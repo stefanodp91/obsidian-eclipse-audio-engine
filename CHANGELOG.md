@@ -7,6 +7,8 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-30
+
 ### Added
 
 - `suspend({ keepCues: true })`, for a host that is stopped but still in front of someone, such as a
@@ -50,9 +52,29 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Verified
 
-- In desktop Chrome on 2026-12-30, in a host application, and by unit tests on a fake platform whose
-  state changes land late. Not yet on a phone: the return from a call on iOS in particular is
-  reasoned and tested, not measured.
+- On 2026-12-30, in one host application, by a probe that reads the state of the context and the
+  samples of the graph. Nobody judged it by ear.
+  - Pixel 4 and Galaxy A25, development build: 19 checks out of 19 on each. In a pause menu the
+    hardware goes off, a click is heard alone and at its full peak, and the hardware goes off again
+    after it. Coming back from the background to a paused host does not switch it on.
+  - iPhone 13, production build: 40 trips to the background, 20 s each. The context is `interrupted`
+    there, stays silent on the return to a paused host, and all 36 resumes from it had the hardware
+    on within 0.2 s. The clicks of the pause menu were checked on this phone too, with a build of the
+    same day that did not have the wait for the output latency yet.
+  - Memory: 16 MB of decoded music left after three quick changes of track, against 79 MB with
+    0.1.1, in desktop Chrome. At an ordinary pace no difference was seen on a phone.
+- By unit tests on a fake platform whose state changes land late.
+
+### Known limitations
+
+- Not tried on a phone: a call, an alarm or a voice assistant, music from another application, a
+  Bluetooth output. What happens around a call is reasoned and tested on the fake platform.
+- The current saved by a hardware that stays off was not measured: the phones were charging.
+- A cue whose source has just ended when the host suspends can lose its end, even with `keepCues`: the
+  wait for the output latency covers only the cues that end during the suspension. On an Android phone
+  that is up to 0.3 s of sound, for example when the back button opens the pause menu.
+- If iOS does not announce the end of an interruption, the audio stays off until the next `resume()`
+  or `unlock()`.
 
 ## [0.2.0] - 2026-11-09
 
@@ -137,7 +159,8 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   points of one core and +4.3% current in a paired ABBA comparison (n=2), and 18-35 MB of RAM per
   decoded track.
 
-[Unreleased]: https://github.com/stefanodp91/obsidian-eclipse-audio-engine/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/stefanodp91/obsidian-eclipse-audio-engine/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/stefanodp91/obsidian-eclipse-audio-engine/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/stefanodp91/obsidian-eclipse-audio-engine/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/stefanodp91/obsidian-eclipse-audio-engine/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/stefanodp91/obsidian-eclipse-audio-engine/releases/tag/v0.1.0

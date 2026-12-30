@@ -47,8 +47,9 @@ Two details make it hold on a real platform, and both live in `HardwarePower`:
 
 ### An interruption
 
-While a phone call or another application holds the audio session, iOS puts the context in
-`interrupted`, a state the standard does not have. The rule reads it as a hardware that is not on:
+While a phone call or another application holds the audio session, and while the host is in the
+background, iOS puts the context in `interrupted`, a state the standard does not have. The rule reads
+it as a hardware that is not on:
 
 - `resume()` acts on it as on a suspension;
 - the call may be left without an answer, and the context may be `suspended` when the interruption
@@ -61,7 +62,10 @@ While a phone call or another application holds the audio session, iOS puts the 
   there one cue after each `unlock()` may ask for it. A host that wants the clicks of its pause menu
   back after a call has to call `unlock()` at every tap.
 
-Covered by tests on a fake platform. **Not measured on a device yet.**
+The background is measured: on an iPhone 13, on 2026-12-30, all 36 calls to `resume()` made from
+`interrupted` after a return to the front had the hardware on within 0.2 s. The rest is covered by
+tests on a fake platform. **A call, an alarm and another application are not measured on a device
+yet.**
 
 ## Starting
 
