@@ -45,6 +45,19 @@ Two details make it hold on a real platform, and both live in `HardwarePower`:
 - the platform changes state by itself, when a phone call ends for one. The rule is checked again on
   every `statechange`.
 
+### An interruption
+
+While a phone call or another application holds the audio session, iOS puts the context in
+`interrupted`, a state the standard does not have. The rule reads it as a hardware that is not on:
+
+- `resume()` acts on it as on a suspension;
+- the call may be left without an answer, and the context may be `suspended` when the interruption
+  ends. So on a `statechange` the rule is applied again even with a command still unanswered;
+- a cue asked for meanwhile is skipped, as it would wait for the end of the call. During a suspension
+  that keeps the cues it is tried instead, since it comes from a gesture and is given up if refused.
+
+Covered by tests on a fake platform. **Not measured on a device yet.**
+
 ## Starting
 
 Two entry points exist because two platform policies exist, and a host that knows only the first

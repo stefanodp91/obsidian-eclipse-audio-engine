@@ -28,6 +28,9 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   was in flight, and after a gesture, an unmute or a return from silence during a suspension. One rule
   now decides, and it is checked again when the platform changes state by itself. See
   `packages/core/wiki/engine-lifecycle.md`.
+- An interruption on iOS (the `interrupted` state) is now part of the rule: `resume()` acts on it, a
+  resume left unanswered during it is asked for again when it ends, and the clicks of a suspension
+  that keeps the cues are not lost after it.
 - A track overtaken by a newer request stayed decoded for good, 18-35 MB at a time: while it was still
   decoding, or while it was fading, or when a stop cut into the crossfade. It is now freed by the last
   change that needed it. See `packages/core/wiki/music-playback.md`.

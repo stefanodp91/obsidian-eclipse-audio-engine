@@ -78,7 +78,7 @@ class FakeSource extends FakeNode {
     }
 }
 
-type State = 'suspended' | 'running' | 'closed';
+type State = 'suspended' | 'running' | 'interrupted' | 'closed';
 
 class FakeContext {
     static last: FakeContext;
@@ -482,6 +482,64 @@ describe('a suspension that keeps the cues', () => {
         FakeContext.refuses = false;
         void engine.resume();
         await pass();
+        expect(FakeContext.last.heard).toEqual([]);
+    });
+});
+
+// A phone call, or another application that takes the audio session. iOS says so
+// with a state the standard does not have, and does not always leave it by itself.
+describe('an interruption', () => {
+    it('comes back from an interruption when the host resumes', async () => {
+        const engine = await running();
+        FakeContext.last.become('interrupted');
+        void engine.resume();
+        await pass();
+        expect(FakeContext.last.state).toBe('running');
+    });
+
+    it('are not played during an interruption', async () => {
+        const engine = await running();
+        FakeContext.last.become('interrupted');
+        click(engine);
+        FakeContext.last.become('running');
+        await pass();
+        expect(FakeContext.last.heard).toEqual([]);
+    });
+
+    it('is over even if the platform never answered the resume made during it', async () => {
+        const engine = createAudioEngine({ mutePreference: inMemoryMutePreference(false) });
+        engine.unlock();
+        await pass();
+        FakeContext.last.become('interrupted');
+        FakeContext.waits = true;
+        void engine.resume();
+        await pass();
+        FakeContext.waits = false;
+        FakeContext.last.become('suspended');
+        await pass();
+        expect(FakeContext.last.state).toBe('running');
+    });
+
+    it('does not leave the clicks of a pause silent after it', async () => {
+        const engine = await running();
+        await Promise.all([engine.suspend({ keepCues: true }), pass()]);
+        FakeContext.last.become('interrupted');
+        click(engine);
+        await pass(SWITCH_MS * 2);
+        expect(FakeContext.last.heard).toEqual(['click']);
+        await pass();
+        expect(FakeContext.last.state).toBe('suspended');
+    });
+
+    it('that goes on refusing does not keep the clicks for later', async () => {
+        const engine = await running();
+        await Promise.all([engine.suspend({ keepCues: true }), pass()]);
+        FakeContext.last.become('interrupted');
+        FakeContext.refuses = true;
+        click(engine, 3);
+        await pass(5000);
+        FakeContext.refuses = false;
+        await Promise.all([engine.resume(), pass()]);
         expect(FakeContext.last.heard).toEqual([]);
     });
 });

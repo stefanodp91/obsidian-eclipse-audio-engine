@@ -78,7 +78,11 @@ export class HardwarePower {
     /** Whether a cue asked for now would be heard now. */
     get acceptsCues(): boolean {
         const { unlocked, muted, dormant, hold } = this.reasons;
-        return unlocked && !muted && !dormant && hold !== 'all';
+        if (!unlocked || muted || dormant || hold === 'all') return false;
+        // During an interruption the hardware is somebody else's, and a cue
+        // would wait for its end. One that wakes the hardware by itself is worth
+        // the try, being inside a gesture: if it is refused, it is given up.
+        return hold === 'cues' || this.state !== 'interrupted';
     }
 
     attach(ctx: AudioContext): void {
@@ -125,7 +129,9 @@ export class HardwarePower {
         return hold === 'none' || this.cuesSounding > 0 || this.tail !== null;
     }
 
-    private get state(): AudioContextState | undefined {
+    /** iOS has a state the standard does not: `interrupted`, while a call or
+     *  another application holds the audio session. */
+    private get state(): AudioContextState | 'interrupted' | undefined {
         return this.ctx?.state;
     }
 
@@ -164,10 +170,12 @@ export class HardwarePower {
     /** The platform has just changed state, by command or on its own: a call
      *  that ended, for one. If it is not the state wanted, that one is asked
      *  for again. Only here, on a change that did happen: a platform that
-     *  refuses changes nothing, and so is never asked in a loop. */
+     *  refuses changes nothing, and so is never asked in a loop. A command still
+     *  unanswered does not count as asked: iOS can leave a `resume()` made during
+     *  an interruption without an answer, and be suspended when it ends. */
     private onPlatformChange(): void {
         const wrong = this.wanted ? this.state === 'suspended' : this.state === 'running';
-        if (wrong && this.flight === null) void this.apply();
+        if (wrong) void this.apply();
     }
 
     private clearTail(): void {
